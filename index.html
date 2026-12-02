@@ -83,6 +83,10 @@ h2 .cnt{color:var(--mute);font-weight:500}
 .doc{font-size:13.5px;font-weight:700;flex:1;overflow-wrap:anywhere}
 .nar{font-size:11.5px;color:var(--mute);white-space:nowrap}
 .sub{color:var(--mute);font-size:11.5px}
+.due{font-size:11.5px;font-weight:600;color:var(--mute)}
+.due.hot{color:var(--red)}
+.duerow{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dueIn{width:auto!important;padding:5px 9px!important;font-weight:600}
 .items{font:12px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;margin-top:4px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .foot{margin-top:auto;padding-top:10px;display:flex;align-items:center;gap:8px;min-height:38px}
 .st{display:flex;align-items:center;gap:6px;font-size:11.5px;font-weight:600;flex:1;min-width:0}
@@ -204,6 +208,11 @@ input[type=text]:focus,input[type=date]:focus,textarea:focus{border-color:var(--
         <input type="checkbox" id="fOrdered"><label for="fOrdered">Уже замовлено у постачальника</label>
         <input type="date" id="fOrderedAt" style="width:auto">
       </div>
+      <div class="inline">
+        <label for="fDue">Дата здачі роботи</label>
+        <input type="date" id="fDue" style="width:auto">
+        <button type="button" class="btn ghost sm" data-act="clearFormDue" title="Прибрати дату">✕</button>
+      </div>
       <label>Примітка</label>
       <textarea id="fNote" rows="2"></textarea>
       <div class="acts">
@@ -242,7 +251,9 @@ input[type=text]:focus,input[type=date]:focus,textarea:focus{border-color:var(--
 
 <script>
 'use strict';
-const KEY='protetika.orders.v1';
+// Тестовий режим: адреса з «?local» — без хмари, з окремим сховищем, щоб не зачіпати робочі дані.
+const LOCAL=/[?&]local\b/.test(location.search);
+const KEY=LOCAL?'protetika.test.v1':'protetika.orders.v1';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let orders=[]; try{orders=JSON.parse(localStorage.getItem(KEY))||[]}catch(e){}
@@ -254,7 +265,7 @@ applyTheme();
 /* ---------- хмара (Supabase) ----------
    Вставте адресу проєкту та публічний (anon / publishable) ключ.
    Поки тут порожньо, дані зберігаються лише на цьому комп'ютері. */
-const CLOUD={url:'https://wgltzatbbliaqenstuxk.supabase.co',key:'sb_publishable_tP76AUCYev8oX1vcR0tJcg_gyzUy4tc'};
+const CLOUD=LOCAL?{url:'',key:''}:{url:'https://wgltzatbbliaqenstuxk.supabase.co',key:'sb_publishable_tP76AUCYev8oX1vcR0tJcg_gyzUy4tc'};
 
 const cache=()=>localStorage.setItem(KEY,JSON.stringify(orders));
 const J=v=>JSON.stringify(v,(k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.keys(x).sort().reduce((a,k)=>(a[k]=x[k],a),{}):x);
@@ -352,7 +363,19 @@ const ago=n=>n<=0?'сьогодні':n===1?'вчора':n+' дн. тому';
 function status(o){
   if(o.arrivedAt) return 'done';
   if(!o.orderedAt) return 'todo';
-  return daysBetween(o.orderedAt,new Date())>=o.term?'check':'transit';
+  return day0(new Date())>=redAt(o)?'check':'transit';
+}
+/* Дата здачі роботи важливіша за термін доставки: якщо вона раніше, картка червоніє вже до неї. */
+const expectAt=o=>o.orderedAt?new Date(day0(o.orderedAt).getTime()+o.term*864e5):null;
+const dueAt=o=>o.due?day0(new Date(o.due+'T12:00')):null;
+function redAt(o){ const e=expectAt(o), d=dueAt(o); return d&&d<e?d:e }
+function dueInfo(o){
+  const d=dueAt(o); if(!d) return null;
+  const n=daysBetween(new Date(),d), e=expectAt(o);
+  const text=n===0?'сьогодні':n===1?'завтра':n<0?'прострочено на '+(-n)+' дн.':'через '+n+' дн.';
+  // «гаряче»: протетика може не встигнути до здачі
+  const hot=!o.arrivedAt&&(e?d<=e:n<=o.term);
+  return {d,n,text,hot,first:!!e&&d<e};
 }
 
 /* ---------- розбір повідомлення ---------- */
@@ -414,19 +437,20 @@ function matches(o,q){
 const LABEL={check:'Перевірити на пошті',todo:'Треба замовити',transit:'В дорозі',done:'Прийшло'};
 function info(o){
   const st=status(o), d=o.orderedAt?daysBetween(o.orderedAt,new Date()):0;
-  const due=o.orderedAt?new Date(day0(o.orderedAt).getTime()+o.term*864e5):null;
+  const due=expectAt(o), dn=dueInfo(o);
   let when, pct, btn;
   if(st==='todo'){ when='запит '+ago(daysBetween(o.createdAt,new Date())); pct=0; btn=['ordered','Замовлено'] }
   else if(st==='transit'){ when=d===0?'замовлено сьогодні':'день '+d+' з '+o.term; pct=Math.max(10,Math.round(d/o.term*100)); btn=['arrived','✓ Прийшло'] }
-  else if(st==='check'){ when=d+'-й день'; pct=100; btn=['arrived','✓ Прийшло'] }
+  else if(st==='check'){ when=dn&&dn.first?'здача '+dn.text:d+'-й день'; pct=100; btn=['arrived','✓ Прийшло'] }
   else { when=fmt(o.arrivedAt); pct=100; btn=['restore','Повернути'] }
-  return {st,d,due,when,pct,btn};
+  return {st,d,due,dn,when,pct,btn};
 }
 function card(o){
   const i=info(o);
   return '<div class="wrap"><div class="card '+i.st+(o.id===sel?' sel':'')+'" data-id="'+o.id+'">'+
     '<div class="top"><div class="doc">'+esc(o.doctor||'—')+'</div>'+(o.nar?'<span class="nar">#'+esc(o.nar)+'</span>':'')+'</div>'+
     '<div class="sub">'+esc(o.groups.map(g=>g.brand).filter(Boolean).join(' · ')||'без бренду')+'</div>'+
+    (i.dn?'<div class="due'+(i.dn.hot?' hot':'')+'">Здача '+fmt(i.dn.d)+(o.arrivedAt?'':' · '+i.dn.text)+'</div>':'')+
     '<div class="items">'+esc(o.groups.map(g=>g.items).filter(Boolean).join('\n'))+'</div>'+
     '<div class="foot"><span class="st"><i class="dot"></i><span>'+LABEL[i.st]+'<br><small>'+i.when+'</small></span></span>'+
     '<button class="btn sm'+(i.st==='done'?'':' primary')+'" data-act="'+i.btn[0]+'">'+i.btn[1]+'</button></div>'+
@@ -444,7 +468,9 @@ function detail(){
     '<div class="dsec"><h4>Позиції</h4>'+(o.groups.map(g=>'<div class="pos">'+(g.brand?'<b>'+esc(g.brand)+'</b>':'')+(g.items?'<div class="mono">'+esc(g.items)+'</div>':'')+'</div>').join('')||'<span class="by">не вказано</span>')+'</div>'+
     '<div class="dsec"><h4>Інформація</h4><dl>'+
       '<div><dt>Лікар</dt><dd>'+esc(o.doctor||'—')+'</dd></div><div><dt>Наряд</dt><dd>'+esc(o.nar||'—')+'</dd></div>'+
-      '<div><dt>Замовив(-ла)</dt><dd>'+esc(o.by||'—')+'</dd></div><div><dt>Термін доставки</dt><dd>'+o.term+' дн.</dd></div></dl></div>'+
+      '<div><dt>Замовив(-ла)</dt><dd>'+esc(o.by||'—')+'</dd></div><div><dt>Термін доставки</dt><dd>'+o.term+' дн.</dd></div>'+
+      '<div style="grid-column:1/-1"><dt>Дата здачі роботи</dt><dd class="duerow"><input type="date" class="dueIn" value="'+esc(o.due||'')+'">'+
+      (i.dn?'<span class="due'+(i.dn.hot?' hot':'')+'">'+(o.arrivedAt?'':i.dn.text)+'</span><button class="btn ghost sm" data-act="clearDue" title="Прибрати дату">✕</button>':'<span class="by">не вказано</span>')+'</dd></div></dl></div>'+
     '<div class="dsec"><h4>Хід замовлення</h4>'+
       step('ok','Запит від техніка',o.createdAt)+
       step(o.orderedAt?'ok':'','Замовлено у постачальника',o.orderedAt)+
@@ -459,9 +485,11 @@ function render(){
   const act=orders.filter(o=>!o.arrivedAt), arc=orders.filter(o=>o.arrivedAt);
   const by=s=>act.filter(o=>status(o)===s&&matches(o,q));
   const L={
-    check:by('check').sort((a,b)=>new Date(a.orderedAt)-new Date(b.orderedAt)),
+    check:by('check').sort((a,b)=>redAt(a)-redAt(b)),
     todo:by('todo').sort((a,b)=>new Date(a.createdAt)-new Date(b.createdAt)),
-    transit:by('transit').sort((a,b)=>(day0(a.orderedAt).getTime()+a.term*864e5)-(day0(b.orderedAt).getTime()+b.term*864e5))};
+    transit:by('transit').sort((a,b)=>redAt(a)-redAt(b))};
+  // незамовлені з близькою здачею — першими
+  L.todo.sort((a,b)=>{ const x=dueInfo(a), y=dueInfo(b); return (x&&x.hot?x.d:Infinity)-(y&&y.hot?y.d:Infinity) });
   const sec=k=>L[k].length?'<section><h2><i class="dot '+k+'"></i>'+LABEL[k]+' <span class="cnt">'+L[k].length+'</span></h2><div class="grid">'+L[k].map(card).join('')+'</div></section>':'';
   let html;
   if(view==='active'){
@@ -507,6 +535,7 @@ function openForm(o,rawText){
   document.querySelector('input[name=term][value="'+((o&&o.term)||3)+'"]').checked=true;
   $('#fOrdered').checked=!!(o&&o.orderedAt);
   $('#fOrderedAt').value=isoDate(o&&o.orderedAt||new Date());
+  $('#fDue').value=(o&&o.due)||'';
   if(!$('#dlg').open) $('#dlg').showModal();
   (rawText||editId?$('#fDoctor'):$('#raw')).focus();
 }
@@ -520,6 +549,7 @@ $('#form').addEventListener('submit',e=>{
   const groups=[...$('#groups').children].map(d=>({brand:d.children[0].value.trim(),items:d.children[1].value.trim()})).filter(g=>g.brand||g.items);
   const data={doctor:$('#fDoctor').value.trim(),nar:$('#fNar').value.trim(),by:$('#fBy').value.trim(),note:$('#fNote').value.trim(),groups,
     term:+document.querySelector('input[name=term]:checked').value,raw:$('#raw').value,
+    due:$('#fDue').value||'',
     orderedAt:$('#fOrdered').checked?new Date($('#fOrderedAt').value+'T12:00').toISOString():null};
   if(editId) Object.assign(orders.find(o=>o.id===editId),data);
   else orders.push({id:uid(),createdAt:$('#form').dataset.created||new Date().toISOString(),arrivedAt:null,...data});
@@ -571,6 +601,7 @@ function act(a,o,rect){
   else if(a==='restore'){ o.arrivedAt=null; toast('Повернуто в активні',back) }
   else if(a==='del'){ const i=orders.indexOf(o); orders.splice(i,1); toast('Замовлення видалено',()=>orders.splice(i,0,o)) }
   else if(a==='edit'){ openForm(o); return }
+  else if(a==='clearDue'){ o.due=''; toast('Дату здачі прибрано',back) }
   save(); render();
 }
 document.addEventListener('click',async e=>{
@@ -584,6 +615,7 @@ document.addEventListener('click',async e=>{
   else if(a==='paste'){ let t=''; try{t=await navigator.clipboard.readText()}catch(_){ } t?fromPaste(t):openForm(null,''); }
   else if(a==='parse'){ const p=parseMessage($('#raw').value); fill(p); $('#form').dataset.created=p.date?p.date.toISOString():''; }
   else if(a==='addGroup') groupRow({brand:'',items:''});
+  else if(a==='clearFormDue') $('#fDue').value='';
   else if(a==='rmGroup'){ b.parentElement.remove(); if(!$('#groups').children.length) groupRow({brand:'',items:''}) }
   else if(a==='cancel') $('#dlg').close();
   else if(a==='logout'){ if(sb) await sb.auth.signOut(); location.reload() }
@@ -595,6 +627,12 @@ document.addEventListener('click',async e=>{
   else if(a==='importTg') $('#fileTg').click();
 });
 $('#q').addEventListener('input',render);
+// дата здачі прямо з панелі деталей
+document.addEventListener('change',e=>{
+  if(!e.target.matches('.dueIn')) return;
+  const o=orders.find(o=>o.id===sel); if(!o) return;
+  o.due=e.target.value||''; save(); render();
+});
 // вставлення будь-де у вікні, крім полів пошуку та форми
 document.addEventListener('paste',e=>{
   if(document.querySelector('dialog[open]')||e.target===$('#q')) return;
